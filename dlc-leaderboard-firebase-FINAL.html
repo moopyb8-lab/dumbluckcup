@@ -727,18 +727,47 @@
   // That is why the standings read as one week until somebody pressed
   // Refresh. Idempotent: games dedupe on id, and archived picks are spread
   // UNDER live picks so a live pick always wins.
+  // Whatever is sitting under history/<week>/games, hand back an array of
+  // game objects: an array passes through, a Firebase object map flattens to
+  // its values, and anything else (a number, a string, null) yields an empty
+  // list instead of a TypeError. The front page has always coerced this the
+  // same way, which is why it survived 24 Nov while this page did not.
+  function normalizeArchivedGames(raw) {
+    if (Array.isArray(raw)) return raw.filter(Boolean);
+    if (raw && typeof raw === 'object') return Object.values(raw).filter(Boolean);
+    return [];
+  }
+
   let archiveCache = null;
   async function mergeArchives() {
+    // Loading the archive index is the one step that can legitimately fail
+    // (network, permissions), and failing it means no archives at all.
+    // Everything after it is PER ARCHIVE, and one malformed week must never
+    // cost us the others. On 24 Nov 2026 history/2026-week11/games was
+    // written as the number 670 instead of the games array; `for (const g of
+    // 670)` threw, and because the catch sat OUTSIDE this loop — and week 11
+    // sorts first, being the newest archivedAt — that single bad field
+    // blanked EVERY archived week and dropped the season totals to 0-3.
+    // history/ is write-once from the client, so the bad field cannot be
+    // repaired in the data; it has to be tolerated here.
     try {
       if (!archiveCache) archiveCache = await DLC_DB.loadAllArchives();
-      const seenGameIds = new Set(games.map(g => g.id));
-      const weekOf = new Map(games.map(g => [String(g.id), g.week]));
-      // Newest snapshot first, so a later archive of a week outranks an
-      // earlier one. Live picks already sit in playerData and outrank them all.
-      const archives = Object.values(archiveCache || {}).sort((a, b) =>
-        String(b.archivedAt || '').localeCompare(String(a.archivedAt || '')));
-      for (const archive of archives) {
-        for (const g of (archive.games || [])) {
+    } catch (e) {
+      console.warn('Could not load archived weeks:', e);
+      return;
+    }
+
+    const seenGameIds = new Set(games.map(g => g.id));
+    const weekOf = new Map(games.map(g => [String(g.id), g.week]));
+    // Newest snapshot first, so a later archive of a week outranks an
+    // earlier one. Live picks already sit in playerData and outrank them all.
+    const archives = Object.values(archiveCache || {}).sort((a, b) =>
+      String(b.archivedAt || '').localeCompare(String(a.archivedAt || '')));
+
+    for (const archive of archives) {
+      try {
+        for (const g of normalizeArchivedGames(archive && archive.games)) {
+          if (!g || g.id == null) continue;
           if (!seenGameIds.has(g.id)) {
             games.push(g);
             seenGameIds.add(g.id);
@@ -767,9 +796,11 @@
           }
           playerData[player] = merged;
         }
+      } catch (e) {
+        // One bad archive is skipped; every other week still folds in.
+        console.warn('Skipped a malformed archived week:',
+          (archive && archive.archivedAt) || '(unknown)', e);
       }
-    } catch (e) {
-      console.warn('Could not load archived weeks:', e);
     }
   }
 
