@@ -2215,14 +2215,33 @@ Cleveland Browns at Cincinnati Bengals (-7.5, 44.5)
 
     function renderEditPicksList() {
       const list = document.getElementById('editPicksGamesList');
-      document.getElementById('editPicksCount').textContent = `${Object.keys(editingPicks).length} / 10 picks`;
 
-      if (games.length === 0) {
+      // The games node accumulates every week of the season, so an unfiltered
+      // list offered all ~780 games back to September and it was trivially easy
+      // to click the right team in the wrong week. Two picks were lost that way
+      // in week 12. Scope to the live week, the same Math.max rule
+      // renderSubmittedPicks() already uses.
+      const weeksLoaded = games.map(g => g.week).filter(Number.isFinite);
+      const currentWeek = weeksLoaded.length ? Math.max(...weeksLoaded) : null;
+      const weekGames = games.filter(g => currentWeek === null || g.week === currentWeek);
+      const weekGameIds = new Set(weekGames.map(g => String(g.id)));
+
+      // Count only picks on this week's games. Picks on earlier weeks stay in
+      // editingPicks and are re-saved untouched; they are simply not drawn.
+      const pickIds = Object.keys(editingPicks);
+      const thisWeekCount = pickIds.filter(id => weekGameIds.has(String(id))).length;
+      const otherWeekCount = pickIds.length - thisWeekCount;
+      document.getElementById('editPicksCount').textContent =
+        `${thisWeekCount} / 10 picks` +
+        (currentWeek !== null ? ` · Week ${currentWeek}` : '') +
+        (otherWeekCount > 0 ? ` · ${otherWeekCount} on earlier weeks, kept but not shown` : '');
+
+      if (weekGames.length === 0) {
         list.innerHTML = '<p style="color:#999;">No games loaded for this week.</p>';
         return;
       }
 
-      const sorted = [...games].sort((a, b) => new Date(a.gameTime) - new Date(b.gameTime));
+      const sorted = [...weekGames].sort((a, b) => new Date(a.gameTime) - new Date(b.gameTime));
 
       list.innerHTML = sorted.map(game => {
         const spread = isValidSpread(game.finalSpread) ? game.finalSpread
@@ -2233,6 +2252,11 @@ Cleveland Browns at Cincinnati Bengals (-7.5, 44.5)
 
         const awayLabel = spread === null ? 'PK' : (homeFavored ? `+${spreadMag}` : `-${spreadMag}`);
         const homeLabel = spread === null ? 'PK' : (homeFavored ? `-${spreadMag}` : `+${spreadMag}`);
+        // Numeric, signed the way every other entry path stores it: favorite
+        // negative, underdog positive. The labels above are for display only —
+        // storing them made this the one path that wrote strings ("-5.5", "PK").
+        const awayNum = spread === null ? null : (homeFavored ? spreadMag : -spreadMag);
+        const homeNum = spread === null ? null : (homeFavored ? -spreadMag : spreadMag);
         const awaySide = homeFavored ? 'underdog' : 'favorite';
         const homeSide = homeFavored ? 'favorite' : 'underdog';
 
@@ -2247,11 +2271,11 @@ Cleveland Browns at Cincinnati Bengals (-7.5, 44.5)
               ${new Date(game.gameTime).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}
               ${game.status === 'final' ? ' · Final' : game.status === 'live' ? ' · Live' : ''}
             </div>
-            <button type="button" onclick="toggleEditPick('${game.id}', '${esc(game.awayTeam)}', '${awayLabel}', '${awaySide}')"
+            <button type="button" onclick="toggleEditPick('${game.id}', '${esc(game.awayTeam)}', ${awayNum}, '${awaySide}')"
               style="flex:1;min-width:130px;padding:8px 10px;border-radius:6px;border:2px solid ${awayPicked ? '#667eea' : '#ddd'};background:${awayPicked ? '#eef1ff' : '#fff'};font-size:13px;font-weight:600;cursor:pointer;">
               ${game.awayTeam} <span style="color:#999;font-weight:400;">${awayLabel}</span>
             </button>
-            <button type="button" onclick="toggleEditPick('${game.id}', '${esc(game.homeTeam)}', '${homeLabel}', '${homeSide}')"
+            <button type="button" onclick="toggleEditPick('${game.id}', '${esc(game.homeTeam)}', ${homeNum}, '${homeSide}')"
               style="flex:1;min-width:130px;padding:8px 10px;border-radius:6px;border:2px solid ${homePicked ? '#667eea' : '#ddd'};background:${homePicked ? '#eef1ff' : '#fff'};font-size:13px;font-weight:600;cursor:pointer;">
               ${game.homeTeam} <span style="color:#999;font-weight:400;">${homeLabel}</span>
             </button>
@@ -2268,7 +2292,15 @@ Cleveland Browns at Cincinnati Bengals (-7.5, 44.5)
         if (existing && existing.team === team) {
           delete editingPicks[gameId]; // clicking the already-picked team again removes it
         } else {
-          editingPicks[gameId] = { team, spread, side, pickedAt: new Date().toISOString(), gameId };
+          editingPicks[gameId] = {
+            team,
+            spread: (spread === null || spread === undefined || spread === '') ? null : Number(spread),
+            side,
+            pickedAt: new Date().toISOString(),
+            gameId,
+            enteredFor: editingPlayer,
+            enteredVia: 'admin-panel'
+          };
         }
       }
       renderEditPicksList();
