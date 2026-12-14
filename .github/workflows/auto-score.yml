@@ -47,12 +47,12 @@ on:
 # than starting a second one on top of it.
 concurrency:
   group: auto-score
-  cancel-in-progress: false
+  cancel-in-progress: true   # a fresh trigger replaces the window in flight
 
 jobs:
   score:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 55
 
     steps:
       - name: Call the scoring endpoint
@@ -62,29 +62,63 @@ jobs:
           # everything works exactly the same.
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
         run: |
-          set -euo pipefail
+          # GitHub asks for a run every 15 minutes and delivers two or three a
+          # day: scheduled workflows on free public repos are best-effort and
+          # dropped under load. On 13 Dec 2026 the runs went 3:10 AM then
+          # nothing until 10:03 PM Pacific, and the whole Sunday slate finished
+          # inside that gap unscored — every run green throughout. Asking more
+          # often does not help, so each run that DOES start now polls for
+          # fifty minutes, turning one sporadic trigger into an hour of cover.
+          # No -e: one bad response must not end the window.
+          set -uo pipefail
 
-          status=$(curl --silent --show-error --max-time 60 \
-            --output response.json --write-out '%{http_code}' \
-            --header "Authorization: Bearer ${CRON_SECRET}" \
-            https://www.dumbluckcup.com/api/auto-score)
+          WINDOW=3000      # 50 minutes of cover from one trigger
+          INTERVAL=180     # a pass every three minutes
+          deadline=$(( $(date +%s) + WINDOW ))
+          passes=0; scored_total=0; failures=0; status=000
 
-          echo "HTTP $status"
-          cat response.json
-          echo
+          while :; do
+            passes=$(( passes + 1 ))
 
+            status=$(curl --silent --show-error --max-time 60 \
+              --output response.json --write-out '%{http_code}' \
+              --header "Authorization: Bearer ${CRON_SECRET}" \
+              https://www.dumbluckcup.com/api/auto-score) || status=000
+
+            if [ "$status" = "200" ]; then
+              n=$(grep -oE '"scored"[[:space:]]*:[[:space:]]*[0-9]+' response.json \
+                  | head -n1 | grep -oE '[0-9]+$')
+              n=${n:-0}
+              scored_total=$(( scored_total + n ))
+              if [ "$n" -gt 0 ]; then
+                echo "pass $passes - scored $n game(s)"; cat response.json; echo
+              fi
+            else
+              failures=$(( failures + 1 ))
+              echo "pass $passes - HTTP $status"
+              cat response.json 2>/dev/null || true; echo
+            fi
+
+            now=$(date +%s)
+            [ "$now" -ge "$deadline" ] && break
+            remaining=$(( deadline - now ))
+            sleep $(( remaining < INTERVAL ? remaining : INTERVAL ))
+          done
+
+          {
+            echo "### Scoring window"
+            echo ""
+            echo "- Passes: **$passes** over $(( WINDOW / 60 )) minutes"
+            echo "- Games scored: **$scored_total**"
+            echo "- Failed passes: **$failures**"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "passes=$passes scored=$scored_total failures=$failures last=$status"
+
+          # Green if scoring works NOW. A blip that recovered is noted but does
+          # not cry wolf; a window that ends broken fails loudly, because a
+          # green tick attached to nothing is the whole problem here.
           if [ "$status" != "200" ]; then
-            echo "::error::Scoring endpoint returned $status — see the response above."
+            echo "::error::Scoring endpoint returned $status on the final pass."
             exit 1
           fi
-
-          # Surface the counts in the run summary so the Actions tab is
-          # readable at a glance without opening each log.
-          {
-            echo "### Scoring run"
-            echo ""
-            echo '```json'
-            cat response.json
-            echo ""
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
