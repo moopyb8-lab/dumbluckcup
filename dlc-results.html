@@ -457,10 +457,85 @@
   }
   function setWeek(w) { week = w; render(); }
 
+  // ---- Archived weeks -------------------------------------------------
+  // This page shipped reading only the LIVE games and picks nodes, and has
+  // never referenced history/ at all. Every week that had been rolled over
+  // therefore rendered "No picks recorded" for every player, while the week
+  // selector cheerfully offered Weeks 3 onward and the subtitle promised
+  // "every pick, every week". It went unnoticed because the week people
+  // look at is the live one.
+  //
+  // This is the same merge the leaderboard runs (mergeArchives there), with
+  // the same two hard-won rules:
+  //   1. Coerce history/<week>/games rather than trusting it. On 24 Nov 2026
+  //      one week's field was written as the number 670; `for (const g of
+  //      670)` threw and blanked every archived week on the leaderboard.
+  //      history/ is write-once, so a bad field can only ever be tolerated.
+  //   2. Fold a player's week from ONE source, newest first — never game by
+  //      game. Coin was flipped twice in Week 8 and a game-level merge kept
+  //      both batches, giving it fourteen picks in a ten-pick week.
+  function normalizeArchivedGames(raw) {
+    if (Array.isArray(raw)) return raw.filter(Boolean);
+    if (raw && typeof raw === 'object') return Object.values(raw).filter(Boolean);
+    return [];
+  }
+
+  async function mergeArchivedWeeks() {
+    let archiveIndex;
+    // Failing to load the index means no archives, which is survivable: the
+    // page still renders the live week rather than showing nothing.
+    try {
+      archiveIndex = await DLC_DB.loadAllArchives();
+    } catch (e) {
+      console.warn('Could not load archived weeks:', e);
+      return;
+    }
+
+    const seenGameIds = new Set(games.map(g => g && g.id));
+    const weekOf = new Map(games.filter(Boolean).map(g => [String(g.id), g.week]));
+
+    const archives = Object.values(archiveIndex || {}).sort((a, b) =>
+      String(b.archivedAt || '').localeCompare(String(a.archivedAt || '')));
+
+    for (const archive of archives) {
+      // Per archive, so one malformed week never costs us the others.
+      try {
+        for (const g of normalizeArchivedGames(archive && archive.games)) {
+          if (!g || g.id == null) continue;
+          if (!seenGameIds.has(g.id)) {
+            games.push(g);
+            seenGameIds.add(g.id);
+          }
+          if (!weekOf.has(String(g.id))) weekOf.set(String(g.id), g.week);
+        }
+        for (const [name, archivedPicks] of Object.entries((archive && archive.picks) || {})) {
+          const existing = allPicks[name] || {};
+          const ownedWeeks = new Set();
+          for (const id of Object.keys(existing)) {
+            const w = weekOf.get(String(id));
+            if (w !== undefined) ownedWeeks.add(w);
+          }
+          const merged = { ...existing };
+          for (const [id, pick] of Object.entries(archivedPicks || {})) {
+            const w = weekOf.get(String(id));
+            if (w !== undefined && ownedWeeks.has(w)) continue;
+            if (merged[id] === undefined) merged[id] = pick;
+          }
+          allPicks[name] = merged;
+        }
+      } catch (e) {
+        console.warn('Skipped a malformed archived week:', e);
+      }
+    }
+  }
+
   (async function boot() {
     try {
       games = await DLC_DB.loadGames() || [];
       allPicks = await DLC_DB.loadAllPlayerPicks() || {};
+      // Must run before gameById, weeks and the default week are derived —
+      // all three are built from `games`, and archived weeks belong in them.
+      await mergeArchivedWeeks();
     } catch (e) {
       document.getElementById('out').innerHTML =
         '<div class="empty">Could not reach the cup right now. Check your connection and reload.</div>';

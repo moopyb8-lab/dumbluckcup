@@ -687,7 +687,7 @@
         <button class="btn btn-primary" onclick="refreshAllSpreads()">🔄 Refresh All Spreads</button>
         <button class="btn btn-success" onclick="lockStartedGames()">🔒 Lock Started Games</button>
         <button class="btn btn-secondary" onclick="exportGames()">📥 Export Games (CSV)</button>
-        <button class="btn btn-danger" onclick="clearWeek()">🗑️ Clear Week</button>
+        <button class="btn btn-danger" onclick="clearWeek()" title="Deletes every game in the database, not just this week. To archive a finished week, use Save &amp; Clear This Week on the Submitted Picks tab.">🗑️ Delete ALL Games</button>
         <button class="btn btn-secondary" onclick="DLC_DB.migrateFromLocalStorage()">📤 Migrate to Firebase</button>
       </div>
       
@@ -1852,14 +1852,47 @@ Cleveland Browns at Cincinnati Bengals (-7.5, 44.5)
     }
     
     function clearWeek() {
-      if (!confirm('This will delete ALL games for this week. Are you sure?')) return;
-      
+      // This function is named clearWeek and sat behind a dialog reading
+      // "ALL games for this week". It does neither: `games = []` discards the
+      // ENTIRE games node — every week of the season, not the current one.
+      // Nothing restores it. history/ holds partial copies at best (one week's
+      // games field is a stray number, and history/ is write-once so it cannot
+      // be repaired), and the archives do not cover every week. A single
+      // mis-click here ends the season's record.
+      //
+      // The control is left in place, because removing a button someone may
+      // rely on is its own kind of surprise. What changes is that it now tells
+      // the truth about its blast radius and will not fire on a stray Return
+      // keypress: a confirm() defaults to OK, a prompt() requires the word.
+      const total = Array.isArray(games) ? games.length : 0;
+      const weeksPresent = [...new Set((games || [])
+        .filter(g => g && g.week != null)
+        .map(g => g.week))].sort((a, b) => a - b);
+      const range = weeksPresent.length
+        ? (weeksPresent.length === 1
+            ? `week ${weeksPresent[0]}`
+            : `weeks ${weeksPresent[0]}\u2013${weeksPresent[weeksPresent.length - 1]}`)
+        : 'no weeks';
+
+      const answer = prompt(
+        `DELETE EVERY GAME IN THE DATABASE\n\n` +
+        `This does NOT clear only the current week. It removes all ${total} ` +
+        `games (${range}) and cannot be undone.\n\n` +
+        `To archive the finished week instead, cancel this and use ` +
+        `"Save & Clear This Week" on the Submitted Picks tab.\n\n` +
+        `Type DELETE ALL to proceed:`
+      );
+      if (answer !== 'DELETE ALL') {
+        showAlert('Cancelled \u2014 nothing was deleted', 'success');
+        return;
+      }
+
       games = [];
       saveGames();
       updateStats();
       renderGamesTable();
       renderSpreadsTable();
-      showAlert('Week cleared', 'success');
+      showAlert(`Deleted all ${total} games`, 'success');
     }
     
     function showAlert(message, type) {
