@@ -1297,5 +1297,44 @@
 
 </script>
 
+<!-- ───────────────────────────────────────────────────────────────────────
+     Score on arrival.
+
+     The scoring endpoint is driven by a GitHub Actions schedule that asks for
+     a run every fifteen minutes and, on a free public repository, actually
+     gets two or three a day — scheduled workflows there are best-effort and
+     are dropped under load. On 13 Dec 2026 the gap ran from 3:10 AM to
+     10:03 PM Pacific and the whole Sunday slate finished inside it, unscored.
+
+     Staleness only matters while somebody is looking. So looking is what
+     triggers a pass: one fire-and-forget call on load, throttled per browser,
+     failing silently. The endpoint is idempotent and touches only games ESPN
+     already reports final, so the worst case is a wasted request.
+     ─────────────────────────────────────────────────────────────────────── -->
+<script>
+(function () {
+  var THROTTLE_MS = 90000;   // one ping per browser per 90s, however often you refresh
+  var KEY = 'dlc_last_score_ping';
+  var throttled = false;
+
+  try {
+    var last = Number(localStorage.getItem(KEY) || 0);
+    if (Date.now() - last < THROTTLE_MS) throttled = true;
+    else localStorage.setItem(KEY, String(Date.now()));
+  } catch (e) {
+    // Private browsing, or storage disabled. Ping anyway — it is cheap.
+  }
+  if (throttled) return;
+
+  fetch('/api/auto-score', { cache: 'no-store' })
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (d) {
+      if (!d || !d.scored) return;
+      console.log('[DLC] scored ' + d.scored + ' game(s) on arrival');
+      // Live Firebase listeners on this page pick the change up by themselves.
+    })
+    .catch(function () { /* offline, blocked, endpoint down — never break the page */ });
+})();
+</script>
 </body>
 </html>
